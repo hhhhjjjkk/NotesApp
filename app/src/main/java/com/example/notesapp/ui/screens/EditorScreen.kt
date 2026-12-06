@@ -3,23 +3,18 @@ package com.example.notesapp.ui.screens
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -30,7 +25,6 @@ import com.example.notesapp.notification.NotificationScheduler
 import com.example.notesapp.data.DocumentBlock
 import com.example.notesapp.data.RichDocumentCodec
 import com.example.notesapp.ui.components.RichDocumentEditor
-import com.example.notesapp.ui.components.SharedExpandBox
 import com.example.notesapp.ui.screens.editor.EditorBottomBar
 import com.example.notesapp.ui.screens.editor.EditorTimePickerDialog
 import com.example.notesapp.ui.screens.editor.EditorTitleField
@@ -41,9 +35,7 @@ import com.example.notesapp.ui.screens.editor.rememberEditorImagePicker
 import com.example.notesapp.ui.screens.editor.rememberEditorReminder
 import com.example.notesapp.ui.screens.editor.rememberEditorState
 import com.example.notesapp.ui.screens.editor.EditorSaveEffects
-import com.example.notesapp.ui.theme.isDarkColor
 import com.example.notesapp.ui.viewmodel.NotesViewModel
-import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
@@ -64,27 +56,22 @@ fun EditorScreen(
     viewModel: NotesViewModel,
     noteId: Long,
     onBack: () -> Unit,
-    /** 共享元素展开起点（相对全屏矩形比例）；null 表示不播展开动画（通知深链冷启动） */
+    /** 真实明暗主题（用于不透明底色，不能用透明背景色判断） */
+    isDarkTheme: Boolean = false,
+    /** 共享元素包装器：给详情页根套上 sharedBounds（key 与列表卡片相同） */
+    sharedElement: @Composable (String, @Composable (androidx.compose.ui.Modifier) -> Unit) -> Unit = { _, content -> content(androidx.compose.ui.Modifier) },
     expandFrom: androidx.compose.ui.geometry.Rect? = null
 ) {
     val state = rememberEditorState()
-    // 关闭动画状态：置 true 后 SharedExpandBox 反向收拢，动画结束再真正 pop
-    var closing by remember { mutableStateOf(false) }
-    // 退出时「动画已播完」与「数据已保存完」是两个并行条件，都满足才真正 pop。
-    // ⚠️ v3.12.1：此前是先等 saveAndExit 保存完才启动动画，
-    // 保存耗时几十~几百毫秒期间画面完全静止 → 用户感知为「返回动画拖拉」。
-    // 现在点击立即启动收拢动画，保存并行进行，两者都完成才退出。
+    // 用官方 sharedBounds 后，进入/退出动画由 Navigation 的 AnimatedVisibilityScope
+    // 自动管理（云析同款），不再需要手写 closing/进度状态。
+    // 只保留「保存完成后才返回」：退场动画在 onBack() 后由 Navigation 自动播放。
     var saveDone by remember { mutableStateOf(false) }
-    var animDone by remember { mutableStateOf(false) }
     fun tryPop() {
-        if ((animDone || expandFrom == null) && saveDone) onBack()
+        if (saveDone) onBack()
     }
 
-    // ===== 内容跟随页面展开（v3.11.8）=====
-    // 不再给文字单独的浮动动画：此前 titleShiftY/bodyShiftY 与页面的展开运动
-    // 方向叠加，导致打开/关闭时文字「明明页面在放大、文字却在乱飘」。
-    // 现在文字完全由 SharedExpandBox 的展开进度 p 驱动，与页面同步：
-    //   打开 p:0→1 文字随页面一起向上铺开到位；关闭 p:1→0 随页面一起降回卡片。
+    // 内容跟随共享元素边界一起变形（官方 sharedBounds），文字无需自己的动画。
     val bodyFocusRequester = remember { FocusRequester() }
     val titleFocusRequester = remember { FocusRequester() }
     // 显式唤起输入法：Compose 里获得焦点并不等于键盘弹出
@@ -152,65 +139,59 @@ fun EditorScreen(
         existingNote = existingNote,
         noteId = noteId,
         currentType = currentType,
-        // 顶栏按钮与系统返回手势共用：退出一触发就立刻启动收拢动画
-        onExitStart = {
-            if (expandFrom != null && !closing) closing = true else animDone = true
-        },
-        // 数据落库后不直接 pop：等动画结束的 onClosed 再返回
+        // 顶栏按钮与系统返回手势共用：退场动画由 Navigation 自动处理，此处无需启动动画
+        onExitStart = {},
+        // 数据落库后才返回；退场共享元素动画由 Navigation 在 pop 后自动播放
         onBack = {
-            // 保存完成。若动画还没播完，等动画结束的 onClosed 再 pop
             saveDone = true
             tryPop()
         }
     )
 
-    Scaffold(
-        topBar = {
-            EditorTopBar(
-                state = state,
-                isNewNote = noteId == 0L,
-                wordCount = state.wordCount,
-                onBack = { save.saveAndExit(currentType) },
-                onDelete = { save.deleteAndExit() }
-            )
-        },
-        containerColor = MaterialTheme.colorScheme.background
-    ) { padding ->
-        val isDark = MaterialTheme.colorScheme.background.isDarkColor()
-
-        SharedExpandBox(
-            from = expandFrom,
-            closing = closing,
-            onClosed = {
-                animDone = true
-                tryPop()
+    // 用官方 sharedBounds 把整个详情页根（含背景、顶栏、正文、底栏）作为共享元素，
+    // 与列表卡片使用相同 key → Navigation 自动把卡片边界平滑变形到全屏（云析同款）。
+    // 进入/退出动画都由 AnimatedVisibilityScope 管理，无需手写 scale/进度状态。
+    // ⚠️ v3.14.2 修复「打开编辑页时背景透明、透出首页文字」：
+    // 主题 background 恒为透明（壁纸由 MainActivity 的 AppBackground 单独绘制）。
+    // 官方 sharedBounds 转场期间，编辑页被提取到 overlay 层，底下透出的是**首页内容**
+    // 而不是壁纸层 → 首页文字叠在编辑页上。给编辑页一个不透明底色即可遮住首页；
+    // 无壁纸时该底色与 AppBackground 的默认底色一致，视觉无差别。
+    val editorBg = if (isDarkTheme) com.example.notesapp.ui.theme.DarkBackground
+                   else androidx.compose.ui.graphics.Color(0xFFF7F7F9)
+    sharedElement("note_$noteId") { sharedModifier ->
+        Scaffold(
+            modifier = sharedModifier.fillMaxSize(),
+            topBar = {
+                EditorTopBar(
+                    state = state,
+                    isNewNote = noteId == 0L,
+                    wordCount = state.wordCount,
+                    onBack = { save.saveAndExit(currentType) },
+                    onDelete = { save.deleteAndExit() }
+                )
             },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) { expandProgress ->
+            containerColor = editorBg
+        ) { padding ->
+            val isDark = isDarkTheme
+
             Column(
+                // 注意：这里**不要**加 imePadding —— EditorBottomBar 内部已包含
+                // imePadding + navigationBarsPadding，外层再加会叠加两次，
+                // 键盘弹出时整页上跳两次。
                 modifier = Modifier
                     .fillMaxSize()
-                    .imePadding()
+                    .padding(padding)
             ) {
-                // 文字只做淡入：整页已在从下方滑入，文字**不应再有自己的位移**，
-                // 否则两段运动叠加会互相打架（之前「文字乱飘」的根因）。
-                Box(
-                    modifier = Modifier.graphicsLayer {
-                        alpha = 0.6f + 0.4f * expandProgress
+                // 文字跟随整页一起从卡片放大到全屏，不需要自己的独立位移
+                EditorTitleField(
+                    title = state.title,
+                    onTitleChange = { state.title = it },
+                    focusRequester = titleFocusRequester,
+                    onRequestKeyboard = {
+                        titleFocusRequester.requestFocus()
+                        keyboardController?.show()
                     }
-                ) {
-                    EditorTitleField(
-                        title = state.title,
-                        onTitleChange = { state.title = it },
-                        focusRequester = titleFocusRequester,
-                        onRequestKeyboard = {
-                            titleFocusRequester.requestFocus()
-                            keyboardController?.show()
-                        }
-                    )
-                }
+                )
 
                 // 回收站只读横幅：通知深链可能直达已移入回收站的笔记。
                 // 此时禁止编辑保存（避免覆盖回收站状态），提供一键恢复。
@@ -231,11 +212,7 @@ fun EditorScreen(
                 )
 
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .graphicsLayer {
-                            alpha = 0.6f + 0.4f * expandProgress
-                        }
+                    modifier = Modifier.weight(1f)
                 ) {
                     RichDocumentEditor(
                         blocks = state.blocks,
@@ -272,23 +249,25 @@ fun EditorScreen(
                         focusRequester = bodyFocusRequester
                     )
                 }
-            }
 
-            EditorBottomBar(
-                isDark = isDark,
-                selectedColor = state.selectedColor,
-                onColorSelected = { state.selectedColor = it },
-                onInsertImage = { imagePicker.requestInsert(imageLauncher, state.blocks.size) },
-                hasReminder = state.reminderAt > 0L,
-                onAlarmClick = {
-                    // 再次点击 = 取消：先撤销已调度闹钟，再走控制器的取消逻辑
-                    if (state.reminderAt > 0L && noteId > 0L) {
-                        NotificationScheduler.cancel(context, noteId)
-                    }
-                    reminder.onAlarmClicked()
-                },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
+                EditorBottomBar(
+                    isDark = isDark,
+                    selectedColor = state.selectedColor,
+                    onColorSelected = { state.selectedColor = it },
+                    onInsertImage = { imagePicker.requestInsert(imageLauncher, state.blocks.size) },
+                    hasReminder = state.reminderAt > 0L,
+                    onAlarmClick = {
+                        // 再次点击 = 取消：先撤销已调度闹钟，再走控制器的取消逻辑
+                        if (state.reminderAt > 0L && noteId > 0L) {
+                            NotificationScheduler.cancel(context, noteId)
+                        }
+                        reminder.onAlarmClicked()
+                    },
+                    // 保持原设计：底栏悬浮贴在 Column 底部（原先用 align(BottomCenter)，
+                    // 但那时它在 BoxScope 里；现在放进 Column，用 fillMaxWidth 贴底即可）
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 

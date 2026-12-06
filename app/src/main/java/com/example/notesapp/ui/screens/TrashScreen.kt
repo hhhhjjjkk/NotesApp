@@ -55,7 +55,8 @@ import java.util.Locale
 fun TrashScreen(
     viewModel: com.example.notesapp.ui.viewmodel.NotesViewModel,
     settingsViewModel: com.example.notesapp.ui.viewmodel.SettingsViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    sharedElement: @Composable (String, @Composable (androidx.compose.ui.Modifier) -> Unit) -> Unit = { _, content -> content(androidx.compose.ui.Modifier) }
 ) {
     val trashedNotes by viewModel.trashedNotes.collectAsStateWithLifecycle()
     val themeMode by settingsViewModel.themeMode.collectAsStateWithLifecycle()
@@ -65,11 +66,17 @@ fun TrashScreen(
         ThemeMode.DARK -> true
         ThemeMode.SYSTEM -> isSystemDark
     }
+    // 共享元素转场期间页面被提到 overlay 层，透明背景会透出首页内容；
+    // 用不透明底色遮住（颜色与 AppBackground 默认底色一致，视觉无差别）。
+    val opaqueBg = if (isDark) com.example.notesapp.ui.theme.DarkBackground
+                   else androidx.compose.ui.graphics.Color(0xFFF7F7F9)
 
     var showClearDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf<Note?>(null) }
 
+    sharedElement("trash_icon") { sharedModifier ->
     Scaffold(
+        modifier = sharedModifier.fillMaxSize(),
         topBar = {
             TopAppBar(
                 title = {
@@ -98,7 +105,7 @@ fun TrashScreen(
                 )
             )
         },
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = opaqueBg
     ) { padding ->
         if (trashedNotes.isEmpty()) {
             Box(
@@ -185,4 +192,5 @@ fun TrashScreen(
             }
         )
     }
+    } // sharedElement
 }

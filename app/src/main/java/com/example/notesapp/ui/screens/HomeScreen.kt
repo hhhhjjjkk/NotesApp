@@ -91,6 +91,8 @@ private val BottomBarHeight = 76.dp
 fun HomeScreen(
     viewModel: NotesViewModel,
     settingsViewModel: SettingsViewModel,
+    /** 共享元素包装器：给每张卡片套上 sharedBounds（key 为 "note_<id>"） */
+    sharedElement: @Composable (String, @Composable (androidx.compose.ui.Modifier) -> Unit) -> Unit = { _, content -> content(androidx.compose.ui.Modifier) },
     /** 打开笔记：附带卡片中心的屏幕比例，供编辑页「从哪来回哪去」展开动画使用 */
     onNoteClick: (Long, Float, Float, Float, Float) -> Unit,
     onAddClick: (Float, Float) -> Unit,
@@ -216,20 +218,25 @@ fun HomeScreen(
                                 tint = MaterialTheme.colorScheme.onBackground
                             )
                         }
-                        // 回收站入口
-                        IconButton(onClick = onTrashClick) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteSweep,
-                                contentDescription = stringResource(R.string.trash),
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
+                        // 回收站入口：作为共享元素起点，点开时从这里放大到全屏
+                        sharedElement("trash_icon") { trashModifier ->
+                            IconButton(onClick = onTrashClick, modifier = trashModifier) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteSweep,
+                                    contentDescription = stringResource(R.string.trash),
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
                         }
-                        IconButton(onClick = onSettingsClick) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = stringResource(R.string.settings),
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
+                        // 设置入口：同样作为共享元素起点
+                        sharedElement("settings_icon") { settingsModifier ->
+                            IconButton(onClick = onSettingsClick, modifier = settingsModifier) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = stringResource(R.string.settings),
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
                         }
                     }
                 },
@@ -290,8 +297,10 @@ fun HomeScreen(
                     items(notes, key = { it.id }) { note ->
                         // 用一层 Box 记录卡片位置（不改 NoteCard 本体），
                         // 删除时据此在卡片原位置生成粒子飘散。
+                        // 同时用 sharedElement 给卡片套上 sharedBounds，作为展开动画的起点。
+                        sharedElement("note_${note.id}") { sharedModifier ->
                         Box(
-                            modifier = Modifier
+                            modifier = sharedModifier
                                 // ⚠️ 不再使用 animateItemPlacement()（v3.11.3）：
                                 // 列表按 isPinned/updatedAt 排序，退出编辑保存后卡片会
                                 // 换位，该修饰符会把换位播成**垂直上浮**动画；若被打开的
@@ -362,6 +371,7 @@ fun HomeScreen(
                                 modifier = Modifier
                             )
                         }
+                        } // sharedElement
                     }
                 }
             }

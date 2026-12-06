@@ -1,31 +1,22 @@
 package com.example.notesapp.ui.navigation
 
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.expandIn
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -33,6 +24,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import com.example.notesapp.data.ThemeMode
 import com.example.notesapp.ui.screens.EditorScreen
 import com.example.notesapp.ui.screens.HomeScreen
 import com.example.notesapp.ui.screens.SettingsScreen
@@ -47,6 +39,7 @@ private fun animDuration(animSpeed: Float): Int =
 // 统一使用对称缓动曲线（先加速后减速），进入和退出速度感受完全一致
 private val sharedEasing = FastOutSlowInEasing
 
+@OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
 fun NotesNavHost(
     navController: NavHostController,
@@ -56,17 +49,15 @@ fun NotesNavHost(
     initialNoteId: Long = 0L,
     onNoteIdConsumed: () -> Unit = {}
 ) {
-    // 编辑页「从哪来回哪去」的展开原点（相对屏幕比例 0..1）。
-    // 首页点击卡片时写入卡片中心的屏幕比例；编辑页进场从该点展开，
-    // 返回时收回到同一点（与 DSH 模型列表插件的 transform-origin 行为一致）。
-    var editorOriginX by remember { mutableFloatStateOf(0.5f) }
-    var editorOriginY by remember { mutableFloatStateOf(0.5f) }
-    // 被点击卡片的实际尺寸比例（相对全屏），作为展开起始尺寸
-    var editorSizeW by remember { mutableFloatStateOf(0.34f) }
-    var editorSizeH by remember { mutableFloatStateOf(0.14f) }
-
     val animSpeed by settingsViewModel.animSpeed.collectAsStateWithLifecycle()
     val duration = animDuration(animSpeed)
+    // 编辑页不透明底色需要真实的明暗主题（不能用 Color.Transparent 判断深浅）
+    val editorThemeMode by settingsViewModel.themeMode.collectAsStateWithLifecycle()
+    val editorDarkTheme = when (editorThemeMode) {
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
     // fade 与 slide 同 duration，避免进入退出速度感受不一致
     val fadeDuration = (duration * 0.6f).toInt().coerceAtLeast(80)
 
@@ -96,20 +87,39 @@ fun NotesNavHost(
     // 打开编辑页时底层首页淡出。用 targetState（去向）判断——
     // v3.10.2 误用了 initialState，前缀永远命中不了 Editor，导致首页从不淡出。
     // 淡出要比编辑页淡入更快（约一半时长），形成 cross-fade。
+    // ⚠️ v3.14.1 关键修复：destination.route 是**具体值** "editor/123"，
+    // 而 Screen.Editor.route 是**模板** "editor/{noteId}"，用 == 比较永远为 false！
+    // 这就是「打开/关闭动画时首页列表消失」的隐藏根因：homeExit/homePopEnter 的
+    // Editor 分支从未命中，首页在转场时立即被移除，动画在空白上播。
+    // 必须用前缀匹配（或 hasRoute）。
+    fun isEditor(route: String?) = route != null && route.startsWith("editor/")
+
+    // 共享元素边界变形（反编译自云析公告转场：300ms + cubic-bezier(0.4,0,0.2,1)）。
+    // ⚠️ 必须用固定时长 tween，不能用 spring（偶发「从下方冒回」的根因）：
+    //   - spring 即使临界阻尼(1f)，打断时带**初速度**仍会冲过目标再弹回 → 偶发过冲；
+    //   - spring 时长不固定，与 NavHost 固定的 300ms 占位转场不同步，会被提前 dispose。
+    // tween 单调插值：无过冲、时长确定、与 300ms 转场完全同步；打断时从当前值继续插值不瞬移。
+    val smoothBounds = androidx.compose.animation.BoundsTransform { _, _ ->
+        androidx.compose.animation.core.tween<androidx.compose.ui.geometry.Rect>(
+            300,
+            easing = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+        )
+    }
+
     val homeExit: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
-        if (targetState.destination.route == Screen.Editor.route) {
-            // 底层比上层稍快退场，形成可辨认的交叉淡化（云析同款：底层 fastEffects）
-            fadeOut(tween((duration * 0.7f).toInt().coerceIn(120, 320), easing = FastOutSlowInEasing))
+        if (isEditor(targetState.destination.route)) {
+            // 打开编辑页时首页必须全程保持可见：展开窗口外露出的应是首页内容。
+            // fadeOut(tween(300), 1f) = alpha 1→1（不透明不变），转场撑到与云析式展开动画一致（300ms）。
+            fadeOut(tween(300), 1f)
         } else {
             ExitTransition.None
         }
     }
     // 关闭编辑页返回时首页淡回。用 initialState（离场页）判断是否为编辑页。
     val homePopEnter: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
-        if (initialState.destination.route == Screen.Editor.route) {
-            // 与编辑页退场同 240ms：关闭时编辑页收到 0.04 会露出首页，
-            // 首页必须在这 240ms 内淡回到位，否则会看到半透明底。
-            fadeIn(tween(460, easing = CubicBezierEasing(0.215f, 0.61f, 0.355f, 1f)))
+        if (isEditor(initialState.destination.route)) {
+            // 返回时首页同样全程保持可见，让编辑页收拢窗口外露出的是首页。
+            fadeIn(tween(300), 1f)
         } else {
             EnterTransition.None
         }
@@ -137,37 +147,32 @@ fun NotesNavHost(
     // 参考视频（AndVVM 虚拟机详情）：点列表卡片 → 卡片本身平滑放大成详情页，
     // 内容连续过渡。这正是 Material 的「共享元素转场」。
     //
-    // 编辑页过渡（v3.11.9）：**从下方滑上来 + 淡入**（真机录屏像素测量确认）。
-    // 分工：
-    // - 位移与淡化由 EditorScreen 内的 SharedExpandBox 驱动（可精确控制距离/曲线）
-    // - NavHost 层只做极轻淡入，**不加位移**，避免两段运动叠加成双重滑动
-    // 时长/曲线与 SharedExpandBox 一致：380ms，cubic-bezier(0.2,0,0,1)
-    val editorGrowDuration = 380
-    val editorGrowEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    // 编辑页/设置/回收站过渡：官方 sharedBounds 共享元素转场（云析同款），
+    // 边界变形由 smoothBounds 统一控制（300ms + 云析缓动），NavHost 只做占位过渡。
 
-    // 卡片起始矩形（屏幕比例），由首页点击时写入，供 EditorScreen 读取
-    var editorStartLeft by remember { mutableFloatStateOf(0.04f) }
-    var editorStartTop by remember { mutableFloatStateOf(0.12f) }
 
-    // 进场：极短淡入（仅用于消除首帧闪白），主体位移/淡化由 SharedExpandBox 承担。
-    // 用 1ms 而不是 None：None 会让页面在内部动画开始前就完全显示，产生闪现。
+    // ⚠️ v3.14.3 修复「打开动画未播完就返回，卡片闪一下再弹回」：
+    // 编辑页进出必须用**占位式 fade**（alpha 1→1，无视觉变化），把视觉完全交给 sharedBounds。
+    // 之前用真淡入 fadeIn(tween(300))（alpha 0→1）与 sharedBounds 的边界变形叠加，
+    // 打断时两套动画反向节奏不同步 → 卡片闪到中间态再弹回。
+    // 占位 fade 既让容器保持到共享元素动画结束，又只有一套动画在反向，打断平滑。
     val editorEnter: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
-        fadeIn(tween(1))
+        fadeIn(tween(300), 1f)
     }
-    // ⚠️ 退场不能让 NavHost 再叠一层淡出（v3.12.0）：
-    // 内部 SharedExpandBox 已在做「下沉 + 淡到 0」，若这里同时 fadeOut，
-    // 两套时长/曲线不同步 → 动画结束后仍残留半透明页面，即「退出有残留」。
-    // 因此 NavHost 层退场只保留与内部等长的占位（不加任何视觉变换）。
-    // 退场：与进场同样极短，避免与内部「下沉+淡出」叠加造成残留
     val editorPopExit: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
-        fadeOut(tween(1))
+        fadeOut(tween(300), 1f)
     }
 
-    NavHost(
-        navController = navController,
-        startDestination = Screen.Home.route,
-        modifier = modifier
-    ) {
+    // 用官方 SharedTransitionLayout 承载卡片→详情页的共享元素转场（云析同款）。
+    // sharedBounds 需要同时处于 SharedTransitionScope 与 AnimatedVisibilityScope 中；
+    // 前者由这里提供，后者由 composable lambda 的接收者 AnimatedContentScope 提供。
+    SharedTransitionLayout {
+        val sharedTransitionScope = this
+        NavHost(
+            navController = navController,
+            startDestination = Screen.Home.route,
+            modifier = modifier
+        ) {
         composable(
             route = Screen.Home.route,
             enterTransition = homeEnter,
@@ -175,23 +180,27 @@ fun NotesNavHost(
             popEnterTransition = homePopEnter,
             popExitTransition = homePopExit
         ) {
+            // AnimatedContentScope 即 AnimatedVisibilityScope，配合外层 SharedTransitionScope
+            // 构造共享元素包装器，传给 HomeScreen 给每张卡片做 sharedBounds。
+            val animatedScope = this
             HomeScreen(
                 viewModel = notesViewModel,
                 settingsViewModel = settingsViewModel,
-                onNoteClick = { noteId, originX, originY, sizeW, sizeH ->
-                    editorOriginX = originX
-                    editorOriginY = originY
-                    editorSizeW = sizeW
-                    editorSizeH = sizeH
-                    editorStartLeft = (originX - sizeW / 2f).coerceIn(0f, 1f)
-                    editorStartTop = (originY - sizeH / 2f).coerceIn(0f, 1f)
+                sharedElement = { key, content ->
+                    with(sharedTransitionScope) {
+                        content(
+                            Modifier.sharedBounds(
+                                rememberSharedContentState(key = key),
+                                animatedVisibilityScope = animatedScope,
+                                boundsTransform = smoothBounds
+                            )
+                        )
+                    }
+                },
+                onNoteClick = { noteId, _, _, _, _ ->
                     navController.navigate(Screen.Editor.createRoute(noteId))
                 },
-                onAddClick = { originX, originY ->
-                    editorOriginX = originX
-                    editorOriginY = originY
-                    editorSizeW = 0.34f
-                    editorSizeH = 0.14f
+                onAddClick = { _, _ ->
                     navController.navigate(Screen.Editor.createRoute(0L))
                 },
                 onSettingsClick = {
@@ -212,45 +221,77 @@ fun NotesNavHost(
             popExitTransition = editorPopExit
         ) { backStackEntry ->
             val noteId = backStackEntry.arguments?.getLong("noteId") ?: 0L
+            val animatedScope = this
             EditorScreen(
                 viewModel = notesViewModel,
                 noteId = noteId,
-                // 共享元素展开起点：被点击卡片在屏幕中的矩形（比例）
-                expandFrom = androidx.compose.ui.geometry.Rect(
-                    left = editorStartLeft,
-                    top = editorStartTop,
-                    right = (editorStartLeft + editorSizeW).coerceIn(0f, 1f),
-                    bottom = (editorStartTop + editorSizeH).coerceIn(0f, 1f)
-                ),
+                isDarkTheme = editorDarkTheme,
+                // 与列表卡片相同的 key，触发边界变形（sharedBounds）转场
+                sharedElement = { key, content ->
+                    with(sharedTransitionScope) {
+                        content(
+                            Modifier.sharedBounds(
+                                rememberSharedContentState(key = key),
+                                animatedVisibilityScope = animatedScope,
+                                boundsTransform = smoothBounds
+                            )
+                        )
+                    }
+                },
                 onBack = { navController.popBackStack() }
             )
         }
 
         composable(
             route = Screen.Settings.route,
-            enterTransition = secondaryEnter,
-            exitTransition = secondaryExit,
-            popEnterTransition = secondaryPopEnter,
-            popExitTransition = secondaryPopExit
+            enterTransition = editorEnter,
+            exitTransition = editorPopExit,
+            popEnterTransition = editorEnter,
+            popExitTransition = editorPopExit
         ) {
+            val animatedScope = this
             SettingsScreen(
                 viewModel = settingsViewModel,
+                sharedElement = { key, content ->
+                    with(sharedTransitionScope) {
+                        content(
+                            Modifier.sharedBounds(
+                                rememberSharedContentState(key = key),
+                                animatedVisibilityScope = animatedScope,
+                                boundsTransform = smoothBounds
+                            )
+                        )
+                    }
+                },
                 onBack = { navController.popBackStack() }
             )
         }
 
         composable(
             route = Screen.Trash.route,
-            enterTransition = secondaryEnter,
-            exitTransition = secondaryExit,
-            popEnterTransition = secondaryPopEnter,
-            popExitTransition = secondaryPopExit
+            enterTransition = editorEnter,
+            exitTransition = editorPopExit,
+            popEnterTransition = editorEnter,
+            popExitTransition = editorPopExit
         ) {
+            val animatedScope = this
             TrashScreen(
                 viewModel = notesViewModel,
                 settingsViewModel = settingsViewModel,
+                sharedElement = { key, content ->
+                    with(sharedTransitionScope) {
+                        content(
+                            Modifier.sharedBounds(
+                                rememberSharedContentState(key = key),
+                                animatedVisibilityScope = animatedScope,
+                                boundsTransform = smoothBounds
+                            )
+                        )
+                    }
+                },
                 onBack = { navController.popBackStack() }
             )
         }
     }
+}
 }
