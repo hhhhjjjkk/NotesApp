@@ -33,10 +33,17 @@ class BootReceiver : BroadcastReceiver() {
                         val repository = NoteRepository(NoteDatabase.getInstance(context).noteDao())
                         val now = System.currentTimeMillis()
 
-                        // 1) 重新调度未来的提醒
+                        // 1) 重新调度未来的提醒（免打扰期内到期的跳过）
+                        // ⚠️ 必须复用 Application 里的单例 DataStoreManager：
+                        // DataStore 同一文件在同一进程只允许一个实例，重复构造会抛
+                        // "There are multiple DataStores active for the same file"。
+                        val quiet = runCatching {
+                            (context.applicationContext as com.example.notesapp.NotesApplication)
+                                .dataStoreManager.getQuietHoursOnce()
+                        }.getOrDefault(QuietHours())
                         val pendingNotes = repository.getNotesWithPendingReminders(now)
                         for (note in pendingNotes) {
-                            NotificationScheduler.schedule(context, note)
+                            NotificationScheduler.schedule(context, note, quiet)
                         }
 
                         // 2) 补发关机期间已过期但未触发的提醒，然后清零 reminderAt

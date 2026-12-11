@@ -43,9 +43,12 @@ class NotesApplication : Application() {
                 NoteDatabase.getInstance(this@NotesApplication).openHelper.writableDatabase
                 // 恢复所有未触发的提醒闹钟
                 val now = System.currentTimeMillis()
+                // 读取免打扰配置：静默期内到期的提醒不重新调度
+                val quiet = runCatching { dataStoreManager.getQuietHoursOnce() }
+                    .getOrDefault(com.example.notesapp.notification.QuietHours())
                 val pendingNotes = repository.getNotesWithPendingReminders(now)
                 pendingNotes.forEach { note ->
-                    NotificationScheduler.schedule(this@NotesApplication, note)
+                    NotificationScheduler.schedule(this@NotesApplication, note, quiet)
                 }
                 // 自动清理：物理删除移入回收站超过 30 天的笔记，避免无限堆积
                 val thirtyDaysAgo = now - TRASH_RETENTION_MILLIS

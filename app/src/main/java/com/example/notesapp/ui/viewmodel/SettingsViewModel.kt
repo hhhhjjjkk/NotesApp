@@ -38,6 +38,15 @@ class SettingsViewModel(private val dataStoreManager: DataStoreManager) : ViewMo
     val animSpeed: StateFlow<Float> = dataStoreManager.animSpeed
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0.5f)
 
+    /** 提醒免打扰配置 */
+    val quietHours: StateFlow<com.example.notesapp.notification.QuietHours> =
+        dataStoreManager.quietHours
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                com.example.notesapp.notification.QuietHours()
+            )
+
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { dataStoreManager.setThemeMode(mode) }
     }
@@ -64,6 +73,10 @@ class SettingsViewModel(private val dataStoreManager: DataStoreManager) : ViewMo
 
     fun setCardTransparency(transparency: Float) {
         viewModelScope.launch { dataStoreManager.setCardTransparency(transparency) }
+    }
+
+    fun setQuietHours(quiet: com.example.notesapp.notification.QuietHours) {
+        viewModelScope.launch { dataStoreManager.setQuietHours(quiet) }
     }
 
     fun setAnimSpeed(speed: Float) {

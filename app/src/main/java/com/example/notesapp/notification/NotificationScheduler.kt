@@ -22,13 +22,20 @@ object NotificationScheduler {
      * - reminderAt 已过期：取消闹钟（避免每次自动保存都立即触发通知）
      * - 否则按精确闹钟调度
      */
-    fun schedule(context: Context, note: Note) {
+    fun schedule(context: Context, note: Note, quietHours: QuietHours = QuietHours()) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pendingIntent = buildPendingIntent(context, note.id)
 
         // 过期或未设置：取消已存在的闹钟，避免 onReceive 之外的立即触发
         val now = System.currentTimeMillis()
         if (note.reminderAt <= now) {
+            am.cancel(pendingIntent)
+            return
+        }
+
+        // 免打扰：提醒时刻落在静默区间内则直接跳过（用户选择「不补发」）。
+        // 必须在 setExact 之前判断——一旦设了闹钟再取消，Doze 恢复时仍有竞态。
+        if (quietHours.enabled && quietHours.isQuietAt(note.reminderAt)) {
             am.cancel(pendingIntent)
             return
         }

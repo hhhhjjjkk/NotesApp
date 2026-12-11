@@ -41,6 +41,17 @@ class NotesViewModel(
         const val GRACE_PERIOD_MS = 10L * 60 * 1000
     }
 
+    /**
+     * 读取当前免打扰配置，供调度提醒时判断。
+     *
+     * 调度点都在 viewModelScope 协程里，因此可以安全地 suspend 读取。
+     * 读失败时返回默认（未启用）配置：宁可照常提醒，也不能因为读取异常
+     * 让用户彻底收不到提醒。
+     */
+    private suspend fun quietHoursForScheduling(): com.example.notesapp.notification.QuietHours =
+        runCatching { app.dataStoreManager.getQuietHoursOnce() }
+            .getOrDefault(com.example.notesapp.notification.QuietHours())
+
     private val searchQuery = MutableStateFlow("")
 
     // 当前主视图类型：备忘录 / 代办，由首页滑块切换
@@ -93,7 +104,7 @@ class NotesViewModel(
     fun restoreNote(note: Note, onRestored: () -> Unit = {}) {
         viewModelScope.launch {
             repository.restoreFromTrash(note)
-            NotificationScheduler.schedule(app, note)
+            NotificationScheduler.schedule(app, note, quietHoursForScheduling())
             onRestored()
         }
     }
@@ -114,7 +125,7 @@ class NotesViewModel(
             }
             // 保存后调度或取消提醒闹钟
             val savedNote = note.copy(id = id)
-            NotificationScheduler.schedule(app, savedNote)
+            NotificationScheduler.schedule(app, savedNote, quietHoursForScheduling())
             onSaved(id)
         }
     }
@@ -135,7 +146,7 @@ class NotesViewModel(
             repository.restoreFromTrash(note)
             // 恢复时如果有未过期的提醒则重新调度
             if (note.reminderAt > System.currentTimeMillis()) {
-                NotificationScheduler.schedule(app, note)
+                NotificationScheduler.schedule(app, note, quietHoursForScheduling())
             }
         }
     }
@@ -152,7 +163,7 @@ class NotesViewModel(
         viewModelScope.launch {
             repository.restoreFromTrash(note)
             if (note.reminderAt > System.currentTimeMillis()) {
-                NotificationScheduler.schedule(app, note)
+                NotificationScheduler.schedule(app, note, quietHoursForScheduling())
             }
         }
     }

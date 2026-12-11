@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "notes_settings")
@@ -25,6 +26,15 @@ class DataStoreManager(private val context: Context) {
         val BACKGROUND_DIM = floatPreferencesKey("background_dim")
         val CARD_TRANSPARENCY = floatPreferencesKey("card_transparency")
         val ANIM_SPEED = floatPreferencesKey("anim_speed")
+        // 提醒免打扰：是否启用、模式（每天/跨天区间）、起止星期与时分
+        val QUIET_ENABLED = booleanPreferencesKey("quiet_enabled")
+        val QUIET_MODE = stringPreferencesKey("quiet_mode")
+        val QUIET_START_DAY = intPreferencesKey("quiet_start_day")
+        val QUIET_START_HOUR = intPreferencesKey("quiet_start_hour")
+        val QUIET_START_MINUTE = intPreferencesKey("quiet_start_minute")
+        val QUIET_END_DAY = intPreferencesKey("quiet_end_day")
+        val QUIET_END_HOUR = intPreferencesKey("quiet_end_hour")
+        val QUIET_END_MINUTE = intPreferencesKey("quiet_end_minute")
     }
 
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
@@ -96,6 +106,40 @@ class DataStoreManager(private val context: Context) {
     suspend fun setCardTransparency(transparency: Float) {
         context.dataStore.edit {
             it[CARD_TRANSPARENCY] = transparency.coerceIn(0f, 1f)
+        }
+    }
+
+    /**
+     * 免打扰配置。所有字段独立存储，某字段缺失时回退到默认值，
+     * 因此旧版本升级上来不会因为缺键导致读到非法配置。
+     */
+    val quietHours: Flow<com.example.notesapp.notification.QuietHours> = context.dataStore.data.map { prefs ->
+        com.example.notesapp.notification.QuietHours(
+            enabled = prefs[QUIET_ENABLED] ?: false,
+            mode = com.example.notesapp.notification.QuietHours.Mode.fromId(prefs[QUIET_MODE]),
+            startDay = (prefs[QUIET_START_DAY] ?: 1).coerceIn(1, 7),
+            startHour = (prefs[QUIET_START_HOUR] ?: 22).coerceIn(0, 23),
+            startMinute = (prefs[QUIET_START_MINUTE] ?: 0).coerceIn(0, 59),
+            endDay = (prefs[QUIET_END_DAY] ?: 1).coerceIn(1, 7),
+            endHour = (prefs[QUIET_END_HOUR] ?: 8).coerceIn(0, 23),
+            endMinute = (prefs[QUIET_END_MINUTE] ?: 0).coerceIn(0, 59)
+        )
+    }
+
+    /** 一次性同步读取（供 alarm 调度时使用，避免在非协程环境读 Flow） */
+    suspend fun getQuietHoursOnce(): com.example.notesapp.notification.QuietHours =
+        quietHours.first()
+
+    suspend fun setQuietHours(quiet: com.example.notesapp.notification.QuietHours) {
+        context.dataStore.edit {
+            it[QUIET_ENABLED] = quiet.enabled
+            it[QUIET_MODE] = quiet.mode.id
+            it[QUIET_START_DAY] = quiet.startDay
+            it[QUIET_START_HOUR] = quiet.startHour
+            it[QUIET_START_MINUTE] = quiet.startMinute
+            it[QUIET_END_DAY] = quiet.endDay
+            it[QUIET_END_HOUR] = quiet.endHour
+            it[QUIET_END_MINUTE] = quiet.endMinute
         }
     }
 

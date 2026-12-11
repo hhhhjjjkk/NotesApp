@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -71,6 +72,7 @@ fun SettingsScreen(
     val backgroundUri by viewModel.backgroundUri.collectAsStateWithLifecycle()
     val backgroundDim by viewModel.backgroundDim.collectAsStateWithLifecycle()
     val animSpeed by viewModel.animSpeed.collectAsStateWithLifecycle()
+    val quietHours by viewModel.quietHours.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val isSystemDark = isSystemInDarkTheme()
     val isDark = when (themeMode) {
@@ -335,6 +337,16 @@ fun SettingsScreen(
             HorizontalDivider()
             Spacer(modifier = Modifier.height(16.dp))
 
+            // 提醒免打扰：设定时段内到点的提醒直接跳过
+            QuietHoursSection(
+                quiet = quietHours,
+                onChange = { viewModel.setQuietHours(it) }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.height(16.dp))
+
             // 自定义背景图：从图库选择图片作为全局背景，叠加遮罩保证可读性
             SettingsSectionTitle(stringResource(R.string.custom_background))
 
@@ -422,6 +434,231 @@ fun SettingsScreen(
         }
     }
     } // sharedElement
+}
+
+
+/**
+ * 提醒免打扰区块。
+ *
+ * 两种模式共用起止时间编辑器：
+ * - [QuietHours.Mode.DAILY] 只显示时刻，星期行隐藏
+ * - [QuietHours.Mode.RANGE] 额外显示起止星期
+ *
+ * 所有修改立即回写（[onChange]），无需额外「保存」按钮——与设置页其他项一致。
+ */
+@Composable
+private fun QuietHoursSection(
+    quiet: com.example.notesapp.notification.QuietHours,
+    onChange: (com.example.notesapp.notification.QuietHours) -> Unit
+) {
+    val weekdays = listOf(
+        stringResource(R.string.weekday_monday),
+        stringResource(R.string.weekday_tuesday),
+        stringResource(R.string.weekday_wednesday),
+        stringResource(R.string.weekday_thursday),
+        stringResource(R.string.weekday_friday),
+        stringResource(R.string.weekday_saturday),
+        stringResource(R.string.weekday_sunday)
+    )
+
+    SettingsSectionTitle(stringResource(R.string.quiet_hours))
+
+    // 启用开关
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = stringResource(R.string.quiet_hours_enabled),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Switch(
+            checked = quiet.enabled,
+            onCheckedChange = { onChange(quiet.copy(enabled = it)) }
+        )
+    }
+
+    Text(
+        text = stringResource(R.string.quiet_hours_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+    )
+
+    if (!quiet.enabled) return
+
+    // 模式选择
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, top = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ShadowOption(
+            label = stringResource(R.string.quiet_mode_daily),
+            selected = quiet.mode == com.example.notesapp.notification.QuietHours.Mode.DAILY
+        ) {
+            onChange(quiet.copy(mode = com.example.notesapp.notification.QuietHours.Mode.DAILY))
+        }
+        ShadowOption(
+            label = stringResource(R.string.quiet_mode_range),
+            selected = quiet.mode == com.example.notesapp.notification.QuietHours.Mode.RANGE
+        ) {
+            onChange(quiet.copy(mode = com.example.notesapp.notification.QuietHours.Mode.RANGE))
+        }
+    }
+
+    val showDay = quiet.mode == com.example.notesapp.notification.QuietHours.Mode.RANGE
+
+    // 起止时间编辑
+    QuietEdgeRow(
+        label = stringResource(R.string.quiet_start),
+        dayIndex = quiet.startDay,
+        hour = quiet.startHour,
+        minute = quiet.startMinute,
+        weekdays = weekdays,
+        showDay = showDay,
+        onDayChange = { onChange(quiet.copy(startDay = it)) },
+        onTimeChange = { h, m -> onChange(quiet.copy(startHour = h, startMinute = m)) }
+    )
+    QuietEdgeRow(
+        label = stringResource(R.string.quiet_end),
+        dayIndex = quiet.endDay,
+        hour = quiet.endHour,
+        minute = quiet.endMinute,
+        weekdays = weekdays,
+        showDay = showDay,
+        onDayChange = { onChange(quiet.copy(endDay = it)) },
+        onTimeChange = { h, m -> onChange(quiet.copy(endHour = h, endMinute = m)) }
+    )
+
+    // 摘要
+    val fmt: (Int, Int) -> String = { h, m -> "%02d:%02d".format(h, m) }
+    val summary = if (quiet.durationMinutes() == 0) {
+        stringResource(R.string.quiet_empty_range)
+    } else if (showDay) {
+        stringResource(
+            R.string.quiet_summary_range,
+            weekdays[quiet.startDay - 1], fmt(quiet.startHour, quiet.startMinute),
+            weekdays[quiet.endDay - 1], fmt(quiet.endHour, quiet.endMinute)
+        )
+    } else {
+        stringResource(
+            R.string.quiet_summary_daily,
+            fmt(quiet.startHour, quiet.startMinute),
+            fmt(quiet.endHour, quiet.endMinute)
+        )
+    }
+    Text(
+        text = summary,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 4.dp, top = 10.dp)
+    )
+}
+
+/**
+ * 一个「起」或「止」的编辑器：可选星期 + 时分。
+ * 时分用 Material3 TimePicker 弹窗，星期用一排可滚动的小按钮。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuietEdgeRow(
+    label: String,
+    dayIndex: Int,
+    hour: Int,
+    minute: Int,
+    weekdays: List<String>,
+    showDay: Boolean,
+    onDayChange: (Int) -> Unit,
+    onTimeChange: (Int, Int) -> Unit
+) {
+    var showPicker by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.padding(start = 4.dp, top = 10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = "%02d:%02d".format(hour, minute),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showPicker = true }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+        if (showDay) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                weekdays.forEachIndexed { index, name ->
+                    val selected = dayIndex == index + 1
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surface
+                            )
+                            .clickable { onDayChange(index + 1) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = name.take(2),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPicker) {
+        val state = androidx.compose.material3.rememberTimePickerState(
+            initialHour = hour,
+            initialMinute = minute,
+            is24Hour = true
+        )
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    onTimeChange(state.hour, state.minute)
+                    showPicker = false
+                }) { Text(stringResource(android.R.string.ok)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showPicker = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+            text = {
+                androidx.compose.material3.TimePicker(state = state)
+            }
+        )
+    }
 }
 
 @Composable
