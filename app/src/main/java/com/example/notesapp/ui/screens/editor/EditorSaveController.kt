@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.example.notesapp.R
 import com.example.notesapp.data.Note
@@ -27,7 +28,17 @@ class EditorSaveController(
     private val viewModel: NotesViewModel,
     private val existingNote: Note?,
     private val noteId: Long,
-    private val onBack: () -> Unit
+    private val onBack: () -> Unit,
+    /**
+     * 仅用于失败提示的 Toast。
+     *
+     * ⚠️ 必须是 **applicationContext**，且由实例持有而不是放在 companion object：
+     * - 存 Activity 会让静态/长生命周期引用挂住整个 Activity，造成泄漏；
+     * - 放在静态字段里还会留下「上一页的 Context」，并用 DisposableEffect 清空，
+     *   那又会让异步保存失败时的 Toast 因引用已清空而静默丢失。
+     * 实例持有 applicationContext 同时避开这两个问题。
+     */
+    private val appContext: android.content.Context? = null
 ) {
     /**
      * 内容是否与打开时不同。
@@ -97,7 +108,7 @@ class EditorSaveController(
                 onFailed = {
                     // 目标笔记已不存在（如通知深链指向被删除的笔记）。
                     // 不保存任何内容，直接返回，避免覆盖或凭空重建。
-                    val ctx = contextRef
+                    val ctx = appContext
                     if (ctx != null) {
                         Toast.makeText(
                             ctx,
@@ -120,15 +131,6 @@ class EditorSaveController(
         onBack()
     }
 
-    companion object {
-        /**
-         * saveAndExit 的 onFailed 回调需要 Toast 的 Context。
-         * Controller 本身在 composable 里创建，这里用组合期注入而不是每次传参，
-         * 保持调用点签名与重构前一致。
-         */
-        @Volatile
-        internal var contextRef: android.content.Context? = null
-    }
 }
 
 /**
@@ -146,9 +148,10 @@ fun EditorSaveEffects(
     onExitStart: () -> Unit = {}
 ): EditorSaveController {
     val context = LocalContext.current
-    val controller = androidx.compose.runtime.remember {
-        EditorSaveController.contextRef = context
-        EditorSaveController(state, viewModel, existingNote, noteId, onBack)
+    // applicationContext 由 controller 实例持有：不挂住 Activity，也不受页面销毁影响
+    val appContext = remember(context) { context.applicationContext }
+    val controller = remember {
+        EditorSaveController(state, viewModel, existingNote, noteId, onBack, appContext)
     }
 
     // 系统返回手势/按键：与顶栏返回按钮走同一条 saveAndExit 路径，

@@ -80,4 +80,17 @@ interface NoteDao {
     // 原子翻转置顶状态，避免基于陈旧 note 对象翻转导致快速双击结果错误
     @Query("UPDATE notes SET isPinned = NOT isPinned WHERE id = :id")
     suspend fun togglePin(id: Long)
+
+    /**
+     * 原子地移入回收站：只改生命周期字段，**不覆盖**标题/正文/时间戳。
+     *
+     * 此前用 insert(REPLACE) 整行覆写，而调用方传的是 UI 层持有的旧快照——
+     * 若该笔记在此期间被编辑过，恢复后会回退成旧内容。
+     */
+    @Query("UPDATE notes SET isTrashed = 1, trashedAt = :trashedAt WHERE id = :id")
+    suspend fun markTrashed(id: Long, trashedAt: Long)
+
+    /** 原子地从回收站恢复：同上，只改生命周期字段 */
+    @Query("UPDATE notes SET isTrashed = 0, trashedAt = 0 WHERE id = :id")
+    suspend fun markRestored(id: Long)
 }

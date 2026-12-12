@@ -51,14 +51,17 @@ class NoteRepository(private val noteDao: NoteDao) {
     // 物理删除（仅回收站永久删除使用）
     suspend fun deleteNote(note: Note) = noteDao.delete(note)
 
-    // 软删除：移入回收站，不真正删除，可恢复
+    // 软删除：移入回收站，不真正删除，可恢复。
+    //
+    // 只更新生命周期字段而非整行覆写：调用方传的是 UI 持有的快照，
+    // 若笔记在此期间被编辑过，整行覆写会把新内容回退成旧内容。
     suspend fun moveToTrash(note: Note) {
-        noteDao.insert(note.copy(isTrashed = true, trashedAt = System.currentTimeMillis()))
+        noteDao.markTrashed(note.id, System.currentTimeMillis())
     }
 
-    // 从回收站恢复
+    // 从回收站恢复（同样只改生命周期字段）
     suspend fun restoreFromTrash(note: Note) {
-        noteDao.insert(note.copy(isTrashed = false, trashedAt = 0L))
+        noteDao.markRestored(note.id)
     }
 
     // 原子翻转置顶状态

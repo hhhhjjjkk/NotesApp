@@ -137,6 +137,16 @@ fun HomeScreen(
     // cardBounds：每张卡片在 root 坐标系中的矩形，删除时据此确定粒子爆发的区域。
     // 用普通 mutableMap 保存即可：只在删除瞬间读取，不需要参与重组。
     val cardBounds = remember { mutableMapOf<Long, Rect>() }
+    // 清理已删除笔记的位置缓存。
+    // ⚠️ 不能订阅 notes 整体做 retainAll：搜索过滤会临时缩小列表，
+    // 那时清掉的位置缓存会导致共享元素动画找不到起点。
+    // 改为跟随 viewModel.allActiveNotes（不受搜索过滤影响）求差集，
+    // 只在笔记真正被删除（或回收）时才移除条目。
+    val allNotesForBounds by viewModel.allActiveNotes.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(allNotesForBounds) {
+        val aliveIds = allNotesForBounds.mapTo(HashSet()) { it.id }
+        cardBounds.keys.retainAll(aliveIds)
+    }
     // 粒子覆盖层自身在 root 坐标系中的原点，用于把卡片矩形换算到覆盖层本地坐标
     var particleOrigin by remember { mutableStateOf(Offset.Zero) }
     var rootWidthPx by remember { mutableFloatStateOf(1f) }
